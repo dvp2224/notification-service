@@ -14,6 +14,7 @@ from app.schemas.notification import NotificationCreate
 from app.services.circuit_breaker import CircuitBreaker, CircuitOpenError
 from app.services.rate_limiter import RateLimitExceeded, SlidingWindowRateLimiter
 from app.services.template_service import render
+from app.services.webhook_dispatcher import WebhookDispatcher
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ class NotificationService:
         max_retries: int,
         retry_base_delay_seconds: float,
         background_tasks: set,
+        webhook_dispatcher: WebhookDispatcher | None = None,
     ):
         self.db = db
         self.queue = queue
@@ -44,6 +46,11 @@ class NotificationService:
         self.max_retries = max_retries
         self.retry_base_delay_seconds = retry_base_delay_seconds
         self.background_tasks = background_tasks
+        self.webhook_dispatcher = webhook_dispatcher
+
+    async def _dispatch_webhook(self, event_type: str, notification: Notification) -> None:
+        if self.webhook_dispatcher is not None:
+            await self.webhook_dispatcher.dispatch(self.db, event_type, notification)
 
     async def create_request(
         self, payload: NotificationCreate
@@ -105,6 +112,8 @@ class NotificationService:
         for notification in notifications:
             if notification.status == NotificationStatus.pending.value:
                 await self.queue.put(notification.id, notification.priority)
+            else:
+                await self._dispatch_webhook("notification.skipped", notification)
 
         logger.info(
             "notification_request_created",
@@ -208,6 +217,8 @@ class NotificationService:
                 self.background_tasks.add(task)
                 task.add_done_callback(self.background_tasks.discard)
             await self.db.commit()
+            if notification.status == NotificationStatus.failed.value:
+                await self._dispatch_webhook("notification.failed", notification)
             return
 
         self.circuit_breaker.record_success(notification.channel)
@@ -218,12 +229,14 @@ class NotificationService:
             {"attempt": attempt_number, "status": "sent", "error": None, "at": notification.sent_at.isoformat()},
         ]
         await self.db.commit()
+        await self._dispatch_webhook("notification.sent", notification)
 
         # Simulate an async delivery confirmation from the provider.
         await asyncio.sleep(0.02)
         notification.status = NotificationStatus.delivered.value
         notification.delivered_at = datetime.now(timezone.utc)
         await self.db.commit()
+        await self._dispatch_webhook("notification.delivered", notification)
 
         logger.info(
             "notification_delivered",

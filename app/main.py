@@ -1,9 +1,10 @@
 import logging
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI
 
-from app.api import analytics, notifications, preferences
+from app.api import analytics, notifications, preferences, webhooks
 from app.config import get_settings
 from app.database import AsyncSessionLocal, init_models
 from app.logging_config import configure_logging
@@ -15,6 +16,7 @@ from app.repositories import notification_repository as notif_repo
 from app.services.circuit_breaker import CircuitBreaker
 from app.services.notification_service import NotificationService
 from app.services.rate_limiter import SlidingWindowRateLimiter
+from app.services.webhook_dispatcher import WebhookDispatcher
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,7 @@ def _make_service(app: FastAPI, db) -> NotificationService:
         max_retries=state.settings.max_retries,
         retry_base_delay_seconds=state.settings.retry_base_delay_seconds,
         background_tasks=state.background_tasks,
+        webhook_dispatcher=state.webhook_dispatcher,
     )
 
 
@@ -94,6 +97,12 @@ async def lifespan(app: FastAPI):
         "push": MockProvider("push", failure_rate=settings.provider_failure_rate),
     }
     app.state.background_tasks = set()
+    app.state.http_client = httpx.AsyncClient()
+    app.state.webhook_dispatcher = WebhookDispatcher(
+        http_client=app.state.http_client,
+        background_tasks=app.state.background_tasks,
+        timeout_seconds=settings.webhook_timeout_seconds,
+    )
 
     worker = NotificationWorker(
         app.state.queue, lambda: _ServiceScope(app), concurrency=settings.worker_concurrency
@@ -114,6 +123,7 @@ async def lifespan(app: FastAPI):
     yield
 
     await worker.stop()
+    await app.state.http_client.aclose()
     logger.info("app_stopped")
 
 
@@ -132,6 +142,7 @@ def create_app() -> FastAPI:
     app.include_router(notifications.router)
     app.include_router(preferences.router)
     app.include_router(analytics.router)
+    app.include_router(webhooks.router)
 
     @app.get("/health", tags=["health"])
     async def health():

@@ -1,0 +1,23 @@
+# Illustrative only — NOT safe to rely on as-is. Autoscaling replicas only
+# gives correct behavior once the queue, rate limiter, and idempotency
+# check are moved out of process memory and into a shared store (Redis /
+# a real broker), per DESIGN.md. Apply this once that migration is done.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: notification-service
+  namespace: notification-service
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: notification-service
+  minReplicas: 1
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

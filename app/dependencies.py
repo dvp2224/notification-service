@@ -27,4 +27,5 @@ async def get_notification_service(
         max_retries=state.settings.max_retries,
         retry_base_delay_seconds=state.settings.retry_base_delay_seconds,
         background_tasks=state.background_tasks,
+        webhook_dispatcher=state.webhook_dispatcher,
     )

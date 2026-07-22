@@ -28,6 +28,15 @@
                                   │   provider (email/sms/push) │
                                   │   on failure: backoff retry │
                                   │   (re-enqueue after delay)  │
+                                  └──────────────┬────────────┘
+                                                 │ status transition
+                                                 │ (sent/delivered/failed/skipped)
+                                                 ▼
+                                  ┌───────────────────────────┐
+                                  │     WebhookDispatcher      │
+                                  │  look up subscriptions ──▶ │──▶  client-registered URLs
+                                  │  HMAC-sign payload ──▶     │     (fire-and-forget HTTP POST,
+                                  │  fire-and-forget POST      │      one attempt, logged on failure)
                                   └───────────────────────────┘
 ```
 
@@ -68,6 +77,16 @@ user_id                               channel (nullable — generic if unset)
 channel           ─┐ unique per       subject_template
 opted_in            ┘ (user_id, channel)  body_template
 updated_at                            created_at
+
+webhook_subscriptions
+──────────────────────────
+id (PK)
+user_id           (nullable — null = fires for every user's notifications)
+url
+secret            (generated server-side, returned once at creation)
+events            (JSON array, e.g. ["notification.sent", "notification.delivered"])
+is_active
+created_at
 ```
 
 **Why split `notification_requests` from `notifications`?** A single POST
@@ -128,6 +147,37 @@ instance. Horizontally scaled deployments would move this to Redis
 (`INCR` + `EXPIRE`, or a sorted set keyed by timestamp) so the limit holds
 across all instances.
 
+## Webhooks
+
+Clients register a URL + event list (`notification.sent`, `.delivered`,
+`.failed`, `.skipped`) via `POST /webhooks`, scoped either to one `user_id`
+or globally (`user_id: null`). `NotificationService` calls
+`WebhookDispatcher.dispatch(db, event_type, notification)` at each status
+transition — after the commit, so the payload always reflects durable
+state, never a value that could still roll back.
+
+`dispatch` looks up matching subscriptions synchronously (cheap, indexed by
+`user_id`), then hands each one off to a detached `asyncio.create_task` for
+the actual HTTP call — tracked in the same `background_tasks` set used for
+retry scheduling, so tasks aren't garbage-collected mid-flight (asyncio only
+holds a weak reference to a task unless something else keeps it alive) but
+also never block the caller. A slow or hanging client endpoint therefore
+can't stall notification processing itself.
+
+Each callback body is signed: `X-Webhook-Signature` is the hex HMAC-SHA256
+of the raw JSON body using a secret generated at registration time (shown
+once, like an API key). Receivers verify with
+`hmac.compare_digest(hmac.new(secret, body, sha256).hexdigest(), header)`.
+
+**Deliberately not implemented**: retry/backoff and dead-lettering for the
+webhook call itself — a failed callback is logged
+(`webhook_delivery_failed`) and dropped. The notification's own retry
+machinery is a natural template for adding this (same exponential backoff,
+same max-attempts idea) but it's a genuinely separate reliability surface
+(a client's endpoint being down is not the same failure domain as a mocked
+provider), and doubling up on retry logic felt like more scope than a bonus
+feature warranted. First thing to add if this went further.
+
 ## How This Would Scale
 
 The current design deliberately uses in-process, single-instance primitives
@@ -146,12 +196,20 @@ multi-instance deployment would mean:
    volume grows (already indexed: `user_id`, `channel`, `status`,
    `created_at` ordering for history queries).
 4. **Horizontal scaling**: the API and worker tiers become independently
-   scalable deployments (e.g. separate Kubernetes deployments/HPA targets)
-   once the queue is externalized — workers no longer need to share a
-   process with the API.
+   scalable deployments once the queue is externalized — workers no longer
+   need to share a process with the API. `k8s/` contains manifests for the
+   current architecture (Deployment, Service, ConfigMap/Secret, health
+   probes) plus an `app-hpa.yaml` for this future state — deliberately
+   *not* wired into the default `kubectl apply -k k8s/` today, since
+   autoscaling replicas is only correct once step 2/5 below are done (see
+   `k8s/README.md`).
 5. **Circuit breaker & rate limiter state**: currently per-process dicts;
    would move to a shared store (Redis) for consistent behavior across
    instances, same as above.
+6. **Webhooks**: the dispatcher's HTTP calls are already non-blocking
+   fire-and-forget tasks, so this tier scales with the app itself; the one
+   change at higher volume would be adding retry/backoff (see "Webhooks"
+   above) so a flaky client endpoint doesn't silently lose callbacks.
 
 ## Trade-offs
 
@@ -162,3 +220,5 @@ multi-instance deployment would mean:
 | Rate limiter / circuit breaker / idempotency check are in-process | Correct on one instance, not correct across a fleet. Explicitly called out above and in the README as the first thing to swap for Redis in production. |
 | `attempts_log` as JSON instead of a table | Cheaper for the common case (≤3 attempts, no cross-notification querying needed); would need revisiting if attempt-level analytics became a requirement. |
 | Fan-out per channel at write time (N rows per request) | Slightly more writes per request, but keeps every status/retry independent and query paths (`GET /notifications/:id`, history, analytics) simple — no need to unpack a "channels" JSON column to answer "did the SMS ever deliver?". |
+| Webhook delivery is single-attempt, no retry | Simpler, and keeps the webhook feature additive rather than duplicating the notification retry machinery; a flaky receiver silently misses a callback instead of getting a guaranteed-eventually delivery. Documented as the natural next addition. |
+| Kubernetes Deployment pinned to `replicas: 1` | Honest given the in-process queue/rate-limiter/circuit-breaker (see above) — more replicas would silently break idempotency and rate-limit correctness, not just add capacity. The manifests demonstrate the deployment shape (probes, config, secrets) rather than claim horizontal scalability that isn't there yet. |

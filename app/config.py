@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     api_key: str | None = None
     circuit_breaker_failure_threshold: int = 5
     circuit_breaker_recovery_seconds: float = 30.0
+    webhook_timeout_seconds: float = 5.0
 
 
 @lru_cache
