@@ -25,6 +25,27 @@ class NotificationCreate(BaseModel):
             raise ValueError("Either 'template_name' or 'body' must be provided")
         return self
 
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "user_id": "user-42",
+                    "channels": ["email", "sms"],
+                    "priority": "high",
+                    "template_name": "order_shipped",
+                    "template_vars": {"name": "Ada", "order_id": "A1002"},
+                    "idempotency_key": "order-A1002-shipped",
+                },
+                {
+                    "user_id": "user-42",
+                    "channels": ["push"],
+                    "priority": "normal",
+                    "body": "Your package has arrived.",
+                },
+            ]
+        }
+    }
+
 
 class NotificationOut(BaseModel):
     id: str
@@ -43,7 +64,30 @@ class NotificationOut(BaseModel):
     sent_at: datetime | None
     delivered_at: datetime | None
 
-    model_config = {"from_attributes": True}
+    model_config = {
+        "from_attributes": True,
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "id": "9457423c-ae1c-473b-b0e3-e02e0303156c",
+                    "request_id": "1850bd45-ec61-4e72-b27d-eb26ca016571",
+                    "user_id": "user-42",
+                    "channel": "email",
+                    "priority": "high",
+                    "status": "delivered",
+                    "subject": "Your order A1002 has shipped",
+                    "rendered_body": "Hello Ada, your order A1002 has shipped and is on its way.",
+                    "attempts": 1,
+                    "max_retries": 3,
+                    "last_error": None,
+                    "created_at": "2026-07-22T20:23:13",
+                    "updated_at": "2026-07-22T20:23:13",
+                    "sent_at": "2026-07-22T20:23:13.848817",
+                    "delivered_at": "2026-07-22T20:23:13.872568",
+                }
+            ]
+        },
+    }
 
 
 class NotificationRequestOut(BaseModel):
@@ -61,6 +105,19 @@ class NotificationListOut(BaseModel):
 
 class BatchNotificationCreate(BaseModel):
     notifications: list[NotificationCreate] = Field(..., min_length=1)
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "notifications": [
+                        {"user_id": "user-1", "channels": ["email"], "body": "Hi Ada"},
+                        {"user_id": "user-2", "channels": ["sms"], "body": "Hi Sam"},
+                    ]
+                }
+            ]
+        }
+    }
 
 
 class BatchResultItem(BaseModel):

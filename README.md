@@ -231,7 +231,9 @@ Per the assignment's guidance to document ambiguous decisions:
 - **Batch API** — `POST /notifications/batch`
 - **Analytics endpoint** — `GET /analytics`
 - **Circuit breaker** — per-channel, wraps provider calls (`app/services/circuit_breaker.py`)
-- **OpenAPI spec** — full schema via FastAPI, exportable with `scripts/export_openapi.py`
+- **OpenAPI spec with examples** — full schema via FastAPI, with request/response
+  examples on every notification, preference, and webhook schema (visible at
+  `/docs`), exportable with `scripts/export_openapi.py`
 - **Docker support** — `Dockerfile` + `docker-compose.yml` (Postgres + app)
 - **Webhook support** — register/list/delete subscriptions (`POST`/`GET /webhooks`,
   `DELETE /webhooks/{id}`); HMAC-signed callbacks fire on `sent`, `delivered`,
